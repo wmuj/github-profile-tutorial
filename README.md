@@ -2,6 +2,28 @@
 
 > 手把手教你打造一个炫酷的 GitHub Profile README，从零开始，包含所有踩坑经验。
 
+## 🚀 快速开始（推荐）
+
+**想直接用现成模版？** 复制 [templates](./templates) 文件夹里的文件到你的同名仓库，修改个人信息即可！
+
+```bash
+# 1. 克隆本仓库
+git clone https://github.com/wmuj/github-profile-tutorial.git
+
+# 2. 复制模版文件到你的同名仓库
+cp -r github-profile-tutorial/templates/* 你的用户名/
+
+# 3. 修改 README.md 和 workflow 文件中的个人信息
+# 4. 推送到 GitHub
+```
+
+📁 模版文件：
+- `templates/README.md` - 主页模版
+- `templates/.github/workflows/snake.yml` - 贡献贪吃蛇
+- `templates/.github/workflows/metrics.yml` - 数据面板（可选）
+
+---
+
 ## 目录
 
 - [原理介绍](#原理介绍)
