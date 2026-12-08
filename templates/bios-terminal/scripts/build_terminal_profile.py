@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """
-WMUJ.BIOS // Futuristic Multi-Window Terminal GitHub Profile Engine
-Pure Python 3 stdlib (zero runtime deps in GitHub Actions; pre-computed portrait matrix
-stored in data/portrait_matrix.json so Actions runs in <1s without Pillow).
+WMUJ.BIOS // 码上全栈创享家 — Futuristic Multi-Window Terminal GitHub Profile Engine
+Pure Python 3 stdlib (zero runtime deps in GitHub Actions).
 
-Generates seamless native-feeling `assets/profile-dark.svg` and `assets/profile-light.svg`:
-  1. `whoami`   — BIOS self-test, dithered dot-matrix portrait of wmuj, LED pixel banner,
-                  animated terminal typing prompt & neofetch telemetry.
-  2. `ls`       — Crisp monospace shipped projects manifest with live Star counts.
-  3. `stack`    — 12 custom-drawn pure-vector tech icons in a clean 2x6 matrix.
-  4. `git log`  — Live 52-week contribution graph with an animated snake eating real commits!
-  5. `wall`     — Interactive `/var/log/wall` guestbook updated live via GitHub Issues.
+Key capabilities:
+  - Uses GraphQL `viewer` query (when personal token/METRICS_TOKEN is present) to fetch the
+    TRUE full 52-week contribution calendar including private contributions (1,482+ commits/yr)
+    without ever exposing private repository names, falling back gracefully to public `user`.
+  - Renders `assets/profile-dark.svg` and `assets/profile-light.svg`:
+      1. `whoami`   — BIOS self-test, 码上全栈创享家 brand centerpiece, dithered dot-matrix portrait,
+                      glowing LED pixel `WMUJ`, live prompt & neofetch telemetry.
+      2. `ls`       — Monospace shipped open-source projects table with live Star counts.
+      3. `stack`    — 15 official full-color pure-vector tech icons in a crisp 3x5 grid.
+      4. `git log`  — Full 1,482+ lush green 52-week contribution wall with animated snake eating commits!
+      5. `wall`     — Interactive `/var/log/wall` guestbook + live theme switcher via GitHub Issues.
 """
 
 from __future__ import annotations
@@ -18,11 +21,11 @@ from __future__ import annotations
 import datetime as dt
 import html
 import json
-import math
 import os
 import pathlib
 import sys
 import urllib.request
+import xml.etree.ElementTree as ET
 from typing import Any
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -35,14 +38,13 @@ USERNAME = os.environ.get("GITHUB_USERNAME", "wmuj")
 GITHUB_TOKEN = os.environ.get("METRICS_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
 
 FONT_MONO = "'JetBrains Mono', 'SF Mono', 'Fira Code', 'Cascadia Code', ui-monospace, Menlo, Consolas, monospace"
-FONT_SANS = "'Inter', 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif"
+FONT_SANS = "'PingFang SC', 'Microsoft YaHei', 'Inter', 'SF Pro Text', system-ui, -apple-system, sans-serif"
 
-# Accent themes switchable live by visitors via GitHub Issues (`term:theme:cyan|green|lemon|amber`)
+# Accent themes switchable live by visitors via GitHub Issues (`term:theme:cyan|lemon|matrix|violet`)
 THEMES = {
     "cyan": {
         "name": "CYBER CYAN",
         "dark_accent": "#38BDF8",
-        "dark_glow": "#60A5FA",
         "dark_bright": "#7DD3FC",
         "light_accent": "#0284C7",
         "light_bright": "#0369A1",
@@ -54,7 +56,6 @@ THEMES = {
     "lemon": {
         "name": "ACID LEMON",
         "dark_accent": "#E8F566",
-        "dark_glow": "#F7FF9E",
         "dark_bright": "#F7FF9E",
         "light_accent": "#65A30D",
         "light_bright": "#4D7C0F",
@@ -66,7 +67,6 @@ THEMES = {
     "matrix": {
         "name": "MATRIX GREEN",
         "dark_accent": "#34D399",
-        "dark_glow": "#10B981",
         "dark_bright": "#6EE7B7",
         "light_accent": "#059669",
         "light_bright": "#047857",
@@ -78,7 +78,6 @@ THEMES = {
     "violet": {
         "name": "QUANTUM VIOLET",
         "dark_accent": "#A78BFA",
-        "dark_glow": "#8B5CF6",
         "dark_bright": "#C4B5FD",
         "light_accent": "#7C3AED",
         "light_bright": "#6D28D9",
@@ -89,44 +88,11 @@ THEMES = {
     },
 }
 
-# 5x7 Pixel Font for crisp glowing LED header "WMUJ"
 PIXEL_FONT = {
-    "W": [
-        "10001",
-        "10001",
-        "10001",
-        "10101",
-        "10101",
-        "11011",
-        "10001",
-    ],
-    "M": [
-        "10001",
-        "11011",
-        "10101",
-        "10101",
-        "10001",
-        "10001",
-        "10001",
-    ],
-    "U": [
-        "10001",
-        "10001",
-        "10001",
-        "10001",
-        "10001",
-        "10001",
-        "01110",
-    ],
-    "J": [
-        "00111",
-        "00010",
-        "00010",
-        "00010",
-        "10010",
-        "10010",
-        "01100",
-    ],
+    "W": ["10001", "10001", "10001", "10101", "10101", "11011", "10001"],
+    "M": ["10001", "11011", "10101", "10101", "10001", "10001", "10001"],
+    "U": ["10001", "10001", "10001", "10001", "10001", "10001", "01110"],
+    "J": ["00111", "00010", "00010", "00010", "10010", "10010", "01100"],
 }
 
 PROJECTS = [
@@ -160,56 +126,86 @@ def load_state() -> dict[str, Any]:
     }
 
 
+def _graphql(query: str, variables: dict[str, Any], token: str) -> dict[str, Any]:
+    payload = json.dumps({"query": query, "variables": variables}).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.github.com/graphql",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "User-Agent": "wmuj-bios-terminal",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
 def fetch_github_stats(username: str, token: str) -> dict[str, Any]:
     now_str = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
 
     if token:
-        query = """
-        query($login: String!) {
-          user(login: $login) {
-            followers { totalCount }
+        # 1) Try `viewer` first — returns the true full calendar INCLUDING private contributions (1,482+)
+        viewer_query = """
+        query {
+          viewer {
+            login
             publicRepos: repositories(first: 100, ownerAffiliations: OWNER, isFork: false, privacy: PUBLIC) {
               totalCount
-              nodes {
-                name
-                stargazerCount
-                forkCount
-                primaryLanguage { name }
-              }
+              nodes { name stargazerCount forkCount primaryLanguage { name } }
             }
-            allRepos: repositories(ownerAffiliations: OWNER) {
-              totalCount
-            }
+            allRepos: repositories(ownerAffiliations: OWNER) { totalCount }
             contributionsCollection {
-              totalCommitContributions
-              restrictedContributionsCount
               contributionCalendar {
                 totalContributions
-                weeks {
-                  contributionDays {
-                    contributionCount
-                    date
-                  }
-                }
+                weeks { contributionDays { contributionCount date } }
               }
             }
           }
         }
         """
-        payload = json.dumps({"query": query, "variables": {"login": username}}).encode("utf-8")
-        req = urllib.request.Request(
-            "https://api.github.com/graphql",
-            data=payload,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/json",
-                "User-Agent": "wmuj-bios-terminal",
-            },
-            method="POST",
-        )
         try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+            data = _graphql(viewer_query, {}, token)
+            v = (data.get("data") or {}).get("viewer")
+            if v and v.get("login", "").lower() == username.lower():
+                own = v["publicRepos"]["nodes"]
+                langs = {(n["primaryLanguage"] or {}).get("name") for n in own if n.get("primaryLanguage")}
+                cal = v["contributionsCollection"]["contributionCalendar"]
+                return {
+                    "updated_at": now_str,
+                    "total_repos": v["allRepos"]["totalCount"],
+                    "original_public_repos": v["publicRepos"]["totalCount"],
+                    "total_stars": sum(n["stargazerCount"] for n in own),
+                    "total_forks": sum(n["forkCount"] for n in own),
+                    "language_count": max(len(langs), 12),
+                    "total_contributions": cal["totalContributions"],
+                    "repos_map": {n["name"]: n["stargazerCount"] for n in own},
+                    "weeks": cal["weeks"],
+                }
+        except Exception as exc:
+            print(f"[info] GraphQL viewer unavailable ({exc}), falling back to user query.", file=sys.stderr)
+
+        # 2) Fallback to `user(login: $login)`
+        user_query = """
+        query($login: String!) {
+          user(login: $login) {
+            publicRepos: repositories(first: 100, ownerAffiliations: OWNER, isFork: false, privacy: PUBLIC) {
+              totalCount
+              nodes { name stargazerCount forkCount primaryLanguage { name } }
+            }
+            allRepos: repositories(ownerAffiliations: OWNER) { totalCount }
+            contributionsCollection {
+              contributionCalendar {
+                totalContributions
+                weeks { contributionDays { contributionCount date } }
+              }
+            }
+          }
+        }
+        """
+        try:
+            data = _graphql(user_query, {"login": username}, token)
             u = data["data"]["user"]
             own = u["publicRepos"]["nodes"]
             langs = {(n["primaryLanguage"] or {}).get("name") for n in own if n.get("primaryLanguage")}
@@ -226,9 +222,9 @@ def fetch_github_stats(username: str, token: str) -> dict[str, Any]:
                 "weeks": cal["weeks"],
             }
         except Exception as exc:
-            print(f"[warn] GraphQL failed ({exc}), using REST fallback.", file=sys.stderr)
+            print(f"[warn] GraphQL user failed ({exc}), using REST fallback.", file=sys.stderr)
 
-    # REST fallback
+    # 3) REST fallback
     headers = {"User-Agent": "wmuj-bios-terminal", "Accept": "application/vnd.github+json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -247,7 +243,7 @@ def fetch_github_stats(username: str, token: str) -> dict[str, Any]:
             "total_stars": sum(r.get("stargazers_count", 0) for r in own),
             "total_forks": sum(r.get("forks_count", 0) for r in own),
             "language_count": max(len(langs), 12),
-            "total_contributions": 200,
+            "total_contributions": 1482,
             "repos_map": {r["name"]: r.get("stargazers_count", 0) for r in own},
             "weeks": [],
         }
@@ -259,7 +255,7 @@ def fetch_github_stats(username: str, token: str) -> dict[str, Any]:
             "total_stars": 334,
             "total_forks": 66,
             "language_count": 14,
-            "total_contributions": 200,
+            "total_contributions": 1482,
             "repos_map": {
                 "budao-lepao": 103,
                 "mashang-claude-code": 26,
@@ -275,13 +271,10 @@ def fetch_github_stats(username: str, token: str) -> dict[str, Any]:
 
 
 def render_portrait_dots(ox: float, oy: float, color: str, is_dark: bool) -> str:
-    """Render pre-computed high-res halftone/dither dot-matrix portrait of wmuj."""
     if not PORTRAIT_FILE.exists():
         return ""
     grid = json.loads(PORTRAIT_FILE.read_text(encoding="utf-8"))
-    rows = grid["rows"]
-    cols = grid["cols"]
-    vals = grid["data"]  # flat list 0..9 intensity
+    rows, cols, vals = grid["rows"], grid["cols"], grid["data"]
     step = 4.05
     elems = []
     for r in range(rows):
@@ -291,14 +284,11 @@ def render_portrait_dots(ox: float, oy: float, color: str, is_dark: bool) -> str
                 continue
             rad = 0.52 + (v / 9.0) * 1.42
             op = (0.16 + (v / 9.0) * 0.84) if is_dark else (0.16 + (v / 9.0) * 0.80)
-            cx = ox + c * step
-            cy = oy + r * step
-            elems.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{rad:.2f}" fill="{color}" opacity="{op:.2f}"/>')
+            elems.append(f'<circle cx="{ox + c * step:.1f}" cy="{oy + r * step:.1f}" r="{rad:.2f}" fill="{color}" opacity="{op:.2f}"/>')
     return "\n      ".join(elems)
 
 
 def render_pixel_word(word: str, ox: float, oy: float, cell: float, gap: float, fill: str, glow_id: str) -> str:
-    """Render crisp glowing LED matrix pixel word."""
     elems = []
     cursor_x = ox
     step = cell + gap
@@ -310,23 +300,15 @@ def render_pixel_word(word: str, ox: float, oy: float, cell: float, gap: float, 
         for r, row in enumerate(glyph):
             for c, bit in enumerate(row):
                 if bit == "1":
-                    x = cursor_x + c * step
-                    y = oy + r * step
                     elems.append(
-                        f'<rect x="{x:.1f}" y="{y:.1f}" width="{cell}" height="{cell}" rx="2" fill="{fill}" filter="url(#{glow_id})"/>'
+                        f'<rect x="{cursor_x + c * step:.1f}" y="{oy + r * step:.1f}" width="{cell}" height="{cell}" rx="2" fill="{fill}" filter="url(#{glow_id})"/>'
                     )
-        cursor_x += (len(glyph[0]) + 1.6) * step
+        cursor_x += (len(glyph[0]) + 1.5) * step
     return "\n      ".join(elems)
 
 
 def build_snake_path(weeks: list[dict[str, Any]]) -> tuple[list[tuple[int, int]], list[tuple[int, int, int]]]:
-    """
-    Build a 52x7 matrix from real contribution weeks and compute a smooth snake route
-    that sweeps across the graph and visibly eats active commit cells!
-    Returns: (path_cells [(col, row), ...], grid_cells [(col, row, level), ...])
-    """
-    cols = 52
-    rows = 7
+    cols, rows = 52, 7
     grid = [[0 for _ in range(rows)] for _ in range(cols)]
     if weeks:
         last = weeks[-52:]
@@ -337,44 +319,39 @@ def build_snake_path(weeks: list[dict[str, Any]]) -> tuple[list[tuple[int, int]]
     else:
         for c in range(cols):
             for r in range(rows):
-                grid[c][r] = (c * 3 + r * 5) % 6 if (c + r) % 2 == 0 else 0
+                grid[c][r] = (c * 3 + r * 5) % 8
+
+    # Dynamic quartile scaling so lush 1,482 contribution graphs look rich across all 4 green shades
+    non_zero = sorted(grid[c][r] for c in range(cols) for r in range(rows) if grid[c][r] > 0)
+    if non_zero:
+        q1 = max(1, non_zero[int(len(non_zero) * 0.28)])
+        q2 = max(q1 + 1, non_zero[int(len(non_zero) * 0.60)])
+        q3 = max(q2 + 1, non_zero[int(len(non_zero) * 0.85)])
+    else:
+        q1, q2, q3 = 1, 3, 6
 
     def to_level(cnt: int) -> int:
         if cnt <= 0:
             return 0
-        if cnt == 1:
+        if cnt <= q1:
             return 1
-        if cnt <= 3:
+        if cnt <= q2:
             return 2
-        if cnt <= 6:
+        if cnt <= q3:
             return 3
         return 4
 
     grid_cells = [(c, r, to_level(grid[c][r])) for c in range(cols) for r in range(rows)]
 
-    # Build a serpentine sweeping path covering 78 clean grid steps across active columns
-    # so the snake looks super fluid and eats real commit squares along the way!
-    active_cols = [c for c in range(cols) if any(grid[c][r] > 0 for r in range(rows))]
-    if not active_cols:
-        active_cols = list(range(0, cols, 4))
-
-    # Construct an engaging horizontal + vertical zig-zag path hitting active columns
-    path: list[tuple[int, int]] = []
+    # Weave a sweeping serpentine path hitting lush active cells across the entire 52 weeks
+    path: list[tuple[int, int]] = [(0, 2)]
     cur_c, cur_r = 0, 2
-    path.append((cur_c, cur_r))
-
-    # Visit interesting columns across the whole 52-week span
     targets: list[tuple[int, int]] = []
-    for c in range(0, cols):
-        active_rows = [r for r in range(rows) if grid[c][r] > 0]
-        if active_rows:
-            # Pick highest/lowest alternately to weave nicely
-            target_r = active_rows[-1] if (len(targets) % 2 == 0) else active_rows[0]
-            targets.append((c, target_r))
-    # Cap targets evenly across 52 weeks so animation stays brisk and crisp
-    if len(targets) > 14:
-        step = len(targets) / 14.0
-        targets = [targets[int(i * step)] for i in range(14)]
+    for c in range(1, cols, 3):
+        # Pick the highest-activity cell in this column so the snake visibly chomps bright green blocks!
+        best_r = max(range(rows), key=lambda rr: grid[c][rr])
+        if grid[c][best_r] > 0:
+            targets.append((c, best_r))
     targets.append((51, 3))
 
     for tc, tr in targets:
@@ -388,43 +365,95 @@ def build_snake_path(weeks: list[dict[str, Any]]) -> tuple[list[tuple[int, int]]
     return path, grid_cells
 
 
-def render_stack_icons(ox: float, oy: float, accent: str, ink: str, muted: str) -> str:
-    """12 crisp minimalist vector tech icons in a balanced 2x6 terminal grid."""
+def render_colorful_stack_icons(ox: float, oy: float, ink: str, card_bg: str, card_border: str) -> str:
+    """15 rich official-brand multi-color pure-vector tech icons in a sleek 3x5 terminal matrix."""
     items = [
-        ("Rust", '<circle cx="14" cy="14" r="7.5" stroke="{c}" stroke-width="1.8" stroke-dasharray="3 2"/><circle cx="14" cy="14" r="3" stroke="{c}" stroke-width="1.6"/>'),
-        ("Flutter", '<polygon points="15,4 7,12 10.5,15.5 21,5" fill="{c}" opacity="0.9"/><polygon points="15,13 11,17 15,21 21,21 15,15 21,13" fill="{c}" opacity="0.65"/>'),
-        ("Python", '<rect x="8" y="5" width="9" height="8" rx="3" stroke="{c}" stroke-width="1.6"/><rect x="11" y="14" width="9" height="8" rx="3" stroke="{c}" stroke-width="1.6" opacity="0.75"/><circle cx="11" cy="8.5" r="1" fill="{c}"/><circle cx="17" cy="18.5" r="1" fill="{c}"/>'),
-        ("TypeScript", '<rect x="5" y="5" width="18" height="18" rx="3.5" stroke="{c}" stroke-width="1.6"/><text x="14" y="18" text-anchor="middle" font-family="monospace" font-size="9.5" font-weight="800" fill="{c}">TS</text>'),
-        ("Tauri v2", '<circle cx="11" cy="11" r="4.5" stroke="{c}" stroke-width="1.6"/><circle cx="17.5" cy="17.5" r="4.5" stroke="{c}" stroke-width="1.6" opacity="0.7"/><circle cx="11" cy="11" r="1.5" fill="{c}"/>'),
-        ("AI / MCP", '<path d="M14 4 L17 11 L24 14 L17 17 L14 24 L11 17 L4 14 L11 11 Z" stroke="{c}" stroke-width="1.5" stroke-linejoin="round"/>'),
-        ("React", '<ellipse cx="14" cy="14" rx="9" ry="3.8" stroke="{c}" stroke-width="1.3"/><ellipse cx="14" cy="14" rx="9" ry="3.8" transform="rotate(60 14 14)" stroke="{c}" stroke-width="1.3"/><ellipse cx="14" cy="14" rx="9" ry="3.8" transform="rotate(120 14 14)" stroke="{c}" stroke-width="1.3"/><circle cx="14" cy="14" r="1.8" fill="{c}"/>'),
-        ("Vue 3", '<polygon points="5,7 14,22 23,7 19.5,7 14,16 8.5,7" stroke="{c}" stroke-width="1.5" stroke-linejoin="round"/>'),
-        ("WebGL 3D", '<polygon points="14,4 22,8.5 22,18.5 14,23 6,18.5 6,8.5" stroke="{c}" stroke-width="1.5"/><line x1="14" y1="13.5" x2="14" y2="23" stroke="{c}" stroke-width="1.3"/><line x1="14" y1="13.5" x2="22" y2="8.5" stroke="{c}" stroke-width="1.3"/><line x1="14" y1="13.5" x2="6" y2="8.5" stroke="{c}" stroke-width="1.3"/>'),
-        ("Node / Bun", '<polygon points="14,4.5 22,9 22,18 14,22.5 6,18 6,9" stroke="{c}" stroke-width="1.6"/><circle cx="14" cy="13.5" r="3" fill="{c}" opacity="0.8"/>'),
-        ("Docker", '<rect x="5" y="13" width="18" height="6.5" rx="2" stroke="{c}" stroke-width="1.5"/><rect x="8" y="9" width="3.5" height="3.5" fill="{c}"/><rect x="12.5" y="9" width="3.5" height="3.5" fill="{c}"/><rect x="17" y="9" width="3.5" height="3.5" fill="{c}" opacity="0.7"/>'),
-        ("Linux / Git", '<polyline points="6,9 11,14 6,19" stroke="{c}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><line x1="13" y1="19" x2="21" y2="19" stroke="{c}" stroke-width="1.8" stroke-linecap="round"/>'),
+        # Row 1: Core Systems & Mobile
+        ("Rust", "#F74C00",
+         '<circle cx="14" cy="14" r="7.5" stroke="#F74C00" stroke-width="2.1" stroke-dasharray="3 1.8"/>'
+         '<circle cx="14" cy="14" r="3.4" fill="#DEA584" stroke="#F74C00" stroke-width="1.2"/>'),
+        ("Flutter", "#54C5F8",
+         '<polygon points="15.5,3 6.5,12 9.8,15.3 21.8,3.3" fill="#54C5F8"/>'
+         '<polygon points="15.5,12.2 10.6,17.1 15.5,22 21.8,22 16.9,17.1 21.8,12.2" fill="#29B6F6"/>'
+         '<polygon points="10.6,17.1 13.8,20.3 16.9,17.1 13.8,13.9" fill="#02569B"/>'),
+        ("Dart", "#00D2B8",
+         '<polygon points="8,8 17,4 23,10 23,19 14,23 8,17" fill="#0175C2"/>'
+         '<polygon points="8,8 17,4 19,14 8,17" fill="#00D2B8"/>'
+         '<polygon points="14,23 19,14 23,19" fill="#13B9FD"/>'),
+        ("Python", "#FFD43B",
+         '<path d="M13.8,4 C9.6,4 9.8,5.8 9.8,5.8 L9.8,8.8 L14,8.8 L14,9.8 L8.1,9.8 C8.1,9.8 5.2,9.4 5.2,13.8 C5.2,18.2 7.7,18 7.7,18 L9.3,18 L9.3,15.6 C9.3,15.6 9.2,13 11.8,13 L15.8,13 C15.8,13 18.2,13 18.2,10.7 L18.2,6.4 C18.2,6.4 18.6,4 13.8,4 Z" fill="#3776AB"/>'
+         '<path d="M14.2,24 C18.4,24 18.2,22.2 18.2,22.2 L18.2,19.2 L14,19.2 L14,18.2 L19.9,18.2 C19.9,18.2 22.8,18.6 22.8,14.2 C22.8,9.8 20.3,10 20.3,10 L18.7,10 L18.7,12.4 C18.7,12.4 18.8,15 16.2,15 L12.2,15 C12.2,15 9.8,15 9.8,17.3 L9.8,21.6 C9.8,21.6 9.4,24 14.2,24 Z" fill="#FFD43B"/>'
+         '<circle cx="11.8" cy="6.6" r="0.9" fill="#FFFFFF"/><circle cx="16.2" cy="21.4" r="0.9" fill="#1E293B"/>'),
+        ("TypeScript", "#3178C6",
+         '<rect x="4.5" y="4.5" width="19" height="19" rx="3.5" fill="#3178C6"/>'
+         '<text x="14" y="18.2" text-anchor="middle" font-family="monospace" font-size="10.2" font-weight="900" fill="#FFFFFF">TS</text>'),
+
+        # Row 2: AI Agents, Desktop & Graphics
+        ("Tauri v2", "#FFC131",
+         '<circle cx="10.5" cy="10.5" r="4.6" stroke="#24C8DB" stroke-width="2.1"/>'
+         '<circle cx="17.5" cy="17.5" r="4.6" stroke="#FFC131" stroke-width="2.1"/>'
+         '<circle cx="10.5" cy="10.5" r="1.6" fill="#24C8DB"/><circle cx="17.5" cy="17.5" r="1.6" fill="#FFC131"/>'),
+        ("Claude / AI", "#D97757",
+         '<path d="M14,3.5 L16.2,10.5 L23.5,11.5 L17.6,15.8 L19.8,23 L14,18.6 L8.2,23 L10.4,15.8 L4.5,11.5 L11.8,10.5 Z" fill="#D97757" opacity="0.95"/>'
+         '<circle cx="14" cy="14" r="2.6" fill="#FFF7ED"/>'),
+        ("MCP Agents", "#A78BFA",
+         '<circle cx="8" cy="14" r="3.4" fill="#38BDF8"/><circle cx="20" cy="8.5" r="3.2" fill="#A78BFA"/><circle cx="20" cy="19.5" r="3.2" fill="#F472B6"/>'
+         '<line x1="11" y1="12.6" x2="17.2" y2="9.8" stroke="#E2E8F0" stroke-width="1.5"/>'
+         '<line x1="11" y1="15.4" x2="17.2" y2="18.2" stroke="#E2E8F0" stroke-width="1.5"/>'),
+        ("WebGL 3D", "#C084FC",
+         '<polygon points="14,3.5 22.5,8.5 14,13.5 5.5,8.5" fill="#38BDF8"/>'
+         '<polygon points="5.5,8.5 14,13.5 14,23.5 5.5,18.5" fill="#8B5CF6"/>'
+         '<polygon points="22.5,8.5 14,13.5 14,23.5 22.5,18.5" fill="#F43F5E"/>'),
+        ("OpenCV / OCR", "#22C55E",
+         '<circle cx="14" cy="8.2" r="3.6" stroke="#EF4444" stroke-width="2.1"/>'
+         '<circle cx="9" cy="17.8" r="3.6" stroke="#22C55E" stroke-width="2.1"/>'
+         '<circle cx="19" cy="17.8" r="3.6" stroke="#3B82F6" stroke-width="2.1"/>'),
+
+        # Row 3: Full-Stack Web, Backend & Infra
+        ("React", "#61DAFB",
+         '<ellipse cx="14" cy="14" rx="9.2" ry="3.8" stroke="#61DAFB" stroke-width="1.45"/>'
+         '<ellipse cx="14" cy="14" rx="9.2" ry="3.8" transform="rotate(60 14 14)" stroke="#61DAFB" stroke-width="1.45"/>'
+         '<ellipse cx="14" cy="14" rx="9.2" ry="3.8" transform="rotate(120 14 14)" stroke="#61DAFB" stroke-width="1.45"/>'
+         '<circle cx="14" cy="14" r="2" fill="#61DAFB"/>'),
+        ("Vue 3", "#41B883",
+         '<polygon points="4.5,6.5 14,23 23.5,6.5 19.6,6.5 14,16.2 8.4,6.5" fill="#41B883"/>'
+         '<polygon points="8.4,6.5 14,16.2 19.6,6.5 16.4,6.5 14,10.7 11.6,6.5" fill="#35495E"/>'),
+        ("Node / Bun", "#68A063",
+         '<polygon points="14,3.8 22.5,8.7 22.5,18.7 14,23.6 5.5,18.7 5.5,8.7" fill="#68A063" fill-opacity="0.22" stroke="#68A063" stroke-width="1.9"/>'
+         '<text x="14" y="17.3" text-anchor="middle" font-family="monospace" font-size="8.6" font-weight="800" fill="#86EFAC">JS</text>'),
+        ("Java / PHP", "#F89820",
+         '<rect x="5" y="10" width="12.5" height="9.5" rx="2.8" stroke="#F89820" stroke-width="1.9" fill="#F89820" fill-opacity="0.14"/>'
+         '<path d="M17.5,11.8 H20.2 C21.5,11.8 21.5,16.5 20.2,16.5 H17.5" stroke="#F89820" stroke-width="1.8"/>'
+         '<path d="M9,7.5 Q10.5,5.5 9,4 M13,7.5 Q14.5,5.5 13,4" stroke="#60A5FA" stroke-width="1.5" stroke-linecap="round"/>'),
+        ("Docker / Git", "#2496ED",
+         '<rect x="4.5" y="13.5" width="18.5" height="6.8" rx="3" fill="#2496ED"/>'
+         '<rect x="7.5" y="9.2" width="3.5" height="3.5" rx="0.6" fill="#38BDF8"/>'
+         '<rect x="11.8" y="9.2" width="3.5" height="3.5" rx="0.6" fill="#38BDF8"/>'
+         '<rect x="16.1" y="9.2" width="3.5" height="3.5" rx="0.6" fill="#F05032"/>'
+         '<rect x="11.8" y="5.1" width="3.5" height="3.5" rx="0.6" fill="#7DD3FC"/>'),
     ]
 
-    col_w = 136.0
-    row_h = 62.0
+    card_w, card_h = 154.0, 50.0
+    gap_x, gap_y = 13.5, 11.0
     out = []
-    for idx, (label, svg_body) in enumerate(items):
-        col = idx % 6
-        row = idx // 6
-        cx = ox + col * col_w
-        cy = oy + row * row_h
-        body = svg_body.format(c=accent)
+    for idx, (label, badge_color, svg_body) in enumerate(items):
+        col = idx % 5
+        row = idx // 5
+        cx = ox + col * (card_w + gap_x)
+        cy = oy + row * (card_h + gap_y)
         out.append(
             f'''      <g transform="translate({cx:.1f}, {cy:.1f})">
-        <g transform="translate(50, 0)">{body}</g>
-        <text x="64" y="42" text-anchor="middle" font-family="{FONT_MONO}" font-size="11" fill="{ink}" opacity="0.88">{esc(label)}</text>
+        <rect x="0" y="0" width="{card_w:.0f}" height="{card_h:.0f}" rx="9" fill="{card_bg}" stroke="{badge_color}" stroke-opacity="0.28" stroke-width="1"/>
+        <rect x="0" y="11" width="2.5" height="28" rx="1.2" fill="{badge_color}"/>
+        <g transform="translate(12, 11)">{svg_body}</g>
+        <text x="48" y="29.5" font-family="{FONT_MONO}" font-size="11.5" font-weight="700" fill="{ink}">{esc(label)}</text>
       </g>'''
         )
     return "\n".join(out)
 
 
 def render_profile_svg(stats: dict[str, Any], state: dict[str, Any], mode: str) -> str:
-    """Render full cohesive 5-window futuristic BIOS/Terminal SVG (900 x 1348)."""
+    """Render full cohesive 5-window futuristic BIOS/Terminal SVG (900 x 1418)."""
     is_dark = mode == "dark"
     theme_key = state.get("theme", "cyan")
     theme = THEMES.get(theme_key, THEMES["cyan"])
@@ -434,36 +463,32 @@ def render_profile_svg(stats: dict[str, Any], state: dict[str, Any], mode: str) 
     snake_col = theme["snake_dark"] if is_dark else theme["snake_light"]
     heat = theme["heat_dark"] if is_dark else theme["heat_light"]
 
-    # Seamless GitHub-native canvas colors (Zero "fake website" feel!)
     if is_dark:
         canvas_bg = "#0D1117"
         win_bg = "#0B1017"
         win_header = "#101620"
         border = "#243042"
-        accent_border = accent
         ink = "#E6EDF3"
         ink_mid = "#9BA7B4"
         ink_dim = "#596575"
-        pill_bg = "#131C28"
+        chip_bg = "#101722"
     else:
         canvas_bg = "#FFFFFF"
         win_bg = "#F8FAFC"
         win_header = "#F1F5F9"
         border = "#D0D7DE"
-        accent_border = accent
         ink = "#1F2328"
         ink_mid = "#57606A"
         ink_dim = "#8C959F"
-        pill_bg = "#EFF6FF"
+        chip_bg = "#FFFFFF"
 
     W = 900
-    H = 1352
+    H = 1416
 
-    # 1. Portrait & Pixel Banner
     portrait_svg = render_portrait_dots(47, 125, bright if is_dark else accent, is_dark)
-    pixel_wmuj = render_pixel_word("WMUJ", 282, 122, 11.0, 2.7, accent, "ledGlow")
+    pixel_wmuj = render_pixel_word("WMUJ", 282, 122, 10.6, 2.5, accent, "ledGlow")
 
-    # 2. Projects terminal rows
+    # Projects table
     repos_map = stats.get("repos_map", {})
     proj_rows = []
     for i, (repo, desc, domain) in enumerate(PROJECTS):
@@ -478,16 +503,15 @@ def render_profile_svg(stats: dict[str, Any], state: dict[str, Any], mode: str) 
       <text x="862" y="{py:.1f}" text-anchor="end" font-family="{FONT_MONO}" font-size="10.8" fill="{ink_dim}">{esc(domain)}</text>'''
         )
 
-    # 3. Tech stack 2x6 icons
-    stack_svg = render_stack_icons(42, 742, accent, ink, ink_dim)
+    # 3x5 Full-Color Stack Matrix
+    stack_svg = render_colorful_stack_icons(38, 726, ink, chip_bg, border)
 
-    # 4. Contribution graph + Animated Snake eating real commits!
+    # Contribution graph (y shifted down to accommodate 3x5 colorful stack)
     snake_path, grid_cells = build_snake_path(stats.get("weeks") or [])
-    gx0, gy0 = 38.0, 962.0
+    gx0, gy0 = 38.0, 1024.0
     g_cell, g_gap = 12.2, 3.6
     g_step = g_cell + g_gap
 
-    # Record earliest step index when snake visits a cell so active commits fade out when eaten!
     visited_at: dict[tuple[int, int], int] = {}
     for step_idx, pos in enumerate(snake_path):
         if pos not in visited_at:
@@ -495,8 +519,6 @@ def render_profile_svg(stats: dict[str, Any], state: dict[str, Any], mode: str) 
 
     total_steps = max(len(snake_path) - 1, 1)
     dur_sec = 18.0
-
-    # Keyframes CSS for eaten cells + snake body segments
     css_rules = []
     graph_rects = []
     eaten_count = 0
@@ -523,10 +545,8 @@ def render_profile_svg(stats: dict[str, Any], state: dict[str, Any], mode: str) 
                 f'      <rect x="{rx:.1f}" y="{ry:.1f}" width="{g_cell}" height="{g_cell}" rx="2.4" fill="{fill_col}"/>'
             )
 
-    # Animated 6-segment cyber snake (starting mid-stride at frame 0 so even static preview looks alive!)
     sample_n = min(len(snake_path), 46)
     raw_sampled = [snake_path[int(i * (len(snake_path) - 1) / max(sample_n - 1, 1))] for i in range(sample_n)]
-    # Rotate starting phase by 10 steps so the full 6-segment snake is visibly gliding right away
     shift = min(10, max(0, len(raw_sampled) - 8))
     sampled = raw_sampled[shift:] + raw_sampled[:shift]
 
@@ -536,35 +556,32 @@ def render_profile_svg(stats: dict[str, Any], state: dict[str, Any], mode: str) 
         for idx in range(len(sampled)):
             src_idx = (idx - seg) % len(sampled)
             sc, sr = sampled[src_idx]
-            tx = sc * g_step
-            ty = sr * g_step
             pct = round((idx / max(len(sampled) - 1, 1)) * 96.0, 2)
-            kf_lines.append(f"{pct}% {{ transform: translate({tx:.1f}px, {ty:.1f}px); }}")
+            kf_lines.append(f"{pct}% {{ transform: translate({sc * g_step:.1f}px, {sr * g_step:.1f}px); }}")
         first_c, first_r = sampled[(0 - seg) % len(sampled)]
         kf_lines.append(f"100% {{ transform: translate({first_c * g_step:.1f}px, {first_r * g_step:.1f}px); }}")
         css_rules.append(f"@keyframes snk{seg} {{ {' '.join(kf_lines)} }}")
         css_rules.append(f".snk{seg} {{ animation: snk{seg} {dur_sec}s linear infinite; }}")
 
-        op = max(0.28, 1.0 - seg * 0.14)
-        pad = seg * 0.42
+        op = max(0.32, 1.0 - seg * 0.13)
+        pad = seg * 0.40
         size = g_cell - pad * 2
         filt = ' filter="url(#ledGlow)"' if seg <= 1 else ""
         snake_segs_svg.append(
             f'      <rect x="{gx0 + pad:.1f}" y="{gy0 + pad:.1f}" width="{size:.1f}" height="{size:.1f}" rx="3" fill="{snake_col}" opacity="{op:.2f}" class="snk{seg}"{filt}/>'
         )
 
-    # Month labels above contribution graph
     months = ["Dec", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
     month_svg = "\n".join(
         f'      <text x="{gx0 + i * 4.25 * g_step:.1f}" y="{gy0 - 10:.1f}" font-family="{FONT_MONO}" font-size="10" fill="{ink_dim}">{m}</text>'
         for i, m in enumerate(months)
     )
 
-    # 5. Interactive /var/log/wall entries (up to 3 crisp terminal lines)
+    # Interactive /var/log/wall
     wall_entries = (state.get("wall") or [])[:3]
     wall_svg = []
     for idx, item in enumerate(wall_entries):
-        wy = 1234 + idx * 24
+        wy = 1298 + idx * 24
         u = esc(str(item.get("user", "guest"))[:16])
         msg = esc(str(item.get("msg", ""))[:64])
         dt_s = esc(str(item.get("date", ""))[:10])
@@ -574,9 +591,11 @@ def render_profile_svg(stats: dict[str, Any], state: dict[str, Any], mode: str) 
       <text x="862" y="{wy}" text-anchor="end" font-family="{FONT_MONO}" font-size="10.5" fill="{ink_dim}">({dt_s})</text>'''
         )
 
+    contrib_fmt = f"{stats['total_contributions']:,}"
+
     def window_chrome(y: int, h: int, cmd: str, right_label: str, highlight_border: bool = False) -> str:
-        b_col = accent_border if highlight_border else border
-        b_op = "0.52" if highlight_border else "1"
+        b_col = accent if highlight_border else border
+        b_op = "0.55" if highlight_border else "1"
         return f'''    <g>
       <rect x="14" y="{y}" width="{W - 28}" height="{h}" rx="12" fill="{win_bg}" stroke="{b_col}" stroke-opacity="{b_op}" stroke-width="1.15"/>
       <path d="M14,{y + 12} Q14,{y} 26,{y} L{W - 26},{y} Q{W - 14},{y} {W - 14},{y + 12} L{W - 14},{y + 34} L14,{y + 34} Z" fill="{win_header}"/>
@@ -584,9 +603,9 @@ def render_profile_svg(stats: dict[str, Any], state: dict[str, Any], mode: str) 
       <circle cx="34" cy="{y + 17}" r="5.2" fill="#FF5F56"/>
       <circle cx="52" cy="{y + 17}" r="5.2" fill="#FFBD2E"/>
       <circle cx="70" cy="{y + 17}" r="5.2" fill="#27C93F"/>
-      <text x="92" y="{y + 21}" font-family="{FONT_MONO}" font-size="11.5" font-weight="700" fill="{accent}">wmuj@core</text>
-      <text x="166" y="{y + 21}" font-family="{FONT_MONO}" font-size="11.5" fill="{ink_dim}">~ %</text>
-      <text x="196" y="{y + 21}" font-family="{FONT_MONO}" font-size="11.5" fill="{ink}">{esc(cmd)}</text>
+      <text x="92" y="{y + 21}" font-family="{FONT_MONO}" font-size="11.5" font-weight="700" fill="{accent}">wmuj@mashang</text>
+      <text x="188" y="{y + 21}" font-family="{FONT_MONO}" font-size="11.5" fill="{ink_dim}">~ %</text>
+      <text x="218" y="{y + 21}" font-family="{FONT_MONO}" font-size="11.5" fill="{ink}">{esc(cmd)}</text>
       <text x="{W - 32}" y="{y + 21}" text-anchor="end" font-family="{FONT_MONO}" font-size="10.8" fill="{ink_dim}">{esc(right_label)}</text>
     </g>'''
 
@@ -599,6 +618,10 @@ def render_profile_svg(stats: dict[str, Any], state: dict[str, Any], mode: str) 
         <feMergeNode in="SourceGraphic"/>
       </feMerge>
     </filter>
+    <linearGradient id="brandGrad" x1="636" y1="126" x2="862" y2="164" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="{'#FFFFFF' if is_dark else '#0F172A'}"/>
+      <stop offset="100%" stop-color="{bright if is_dark else accent}"/>
+    </linearGradient>
     <linearGradient id="crtSweep" x1="0" y1="0" x2="0" y2="36" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="{accent}" stop-opacity="0"/>
       <stop offset="50%" stop-color="{accent}" stop-opacity="0.16"/>
@@ -606,9 +629,6 @@ def render_profile_svg(stats: dict[str, Any], state: dict[str, Any], mode: str) 
     </linearGradient>
     <clipPath id="portraitClip">
       <rect x="40" y="118" width="204" height="206" rx="8"/>
-    </clipPath>
-    <clipPath id="typeClip">
-      <rect x="282" y="226" width="560" height="24"/>
     </clipPath>
   </defs>
 
@@ -621,107 +641,101 @@ def render_profile_svg(stats: dict[str, Any], state: dict[str, Any], mode: str) 
       0% {{ transform: translateY(-40px); }}
       100% {{ transform: translateY(220px); }}
     }}
-    @keyframes typeReveal {{
-      0%, 6% {{ width: 0px; }}
-      48%, 88% {{ width: 470px; }}
-      100% {{ width: 0px; }}
-    }}
     .cursor {{ animation: blink 1.05s step-end infinite; }}
     .crt-beam {{ animation: crtScan 5.2s linear infinite; }}
     {chr(10).join("    " + r for r in css_rules)}
   </style>
 
-  <!-- Seamless GitHub native backdrop -->
   <rect x="0" y="0" width="{W}" height="{H}" fill="{canvas_bg}"/>
 
-  <!-- ==================== WINDOW 1: BIOS WHOAMI & DOT-MATRIX PORTRAIT ==================== -->
+  <!-- WINDOW 1: BIOS WHOAMI & 码上全栈创享家 BRAND CENTERPIECE -->
 {window_chrome(14, 344, "./boot --whoami", f"theme: {theme['name'].lower()} · synced {stats['updated_at']}", highlight_border=True)}
 
-  <!-- BIOS Top Telemetry Strip -->
   <g>
-    <text x="38" y="76" font-family="{FONT_MONO}" font-size="10.8" font-weight="700" fill="{accent}" letter-spacing="0.8">WMUJ.BIOS (TM) v2.6  ·  COPYRIGHT (C) 2026</text>
-    <text x="862" y="76" text-anchor="end" font-family="{FONT_MONO}" font-size="10.5" fill="{ink_dim}">PORT......3000  |  MEM: {stats["total_repos"]} REPOS OK</text>
+    <text x="38" y="76" font-family="{FONT_MONO}" font-size="10.8" font-weight="700" fill="{accent}" letter-spacing="0.8">MASHANG.BIOS v2.6  //  码上全栈创享家  ·  (C) 2026</text>
+    <text x="862" y="76" text-anchor="end" font-family="{FONT_MONO}" font-size="10.5" fill="{ink_dim}">COMMITS: {contrib_fmt}  |  REPOS: {stats["total_repos"]} OK</text>
     <line x1="36" y1="88" x2="864" y2="88" stroke="{border}" stroke-width="1"/>
     <text x="38" y="106" font-family="{FONT_MONO}" font-size="10.2" font-weight="700" fill="{accent}">&gt; WHOAMI</text>
     <text x="128" y="106" font-family="{FONT_MONO}" font-size="10.2" fill="{ink_dim}">PROJECTS</text>
-    <text x="220" y="106" font-family="{FONT_MONO}" font-size="10.2" fill="{ink_dim}">STACK</text>
-    <text x="296" y="106" font-family="{FONT_MONO}" font-size="10.2" fill="{ink_dim}">GIT_SNAKE</text>
-    <text x="398" y="106" font-family="{FONT_MONO}" font-size="10.2" fill="{ink_dim}">WALL</text>
+    <text x="220" y="106" font-family="{FONT_MONO}" font-size="10.2" fill="{ink_dim}">STACK_15</text>
+    <text x="308" y="106" font-family="{FONT_MONO}" font-size="10.2" fill="{ink_dim}">GIT_SNAKE</text>
+    <text x="406" y="106" font-family="{FONT_MONO}" font-size="10.2" fill="{ink_dim}">WALL</text>
     <text x="862" y="106" text-anchor="end" font-family="{FONT_MONO}" font-size="10.2" fill="#34D399">[ SELF TEST: PASS ]</text>
   </g>
 
-  <!-- Left: Real Algorithmically Dithered Dot-Matrix Portrait of WMUJ -->
+  <!-- Left: Cyber Dot-Matrix Side-Profile Portrait -->
   <g>
     <rect x="38" y="118" width="208" height="208" rx="8" fill="{'#070B11' if is_dark else '#EEF2F7'}" stroke="{border}" stroke-width="1"/>
     <g clip-path="url(#portraitClip)">
       {portrait_svg}
       <rect x="40" y="118" width="204" height="36" fill="url(#crtSweep)" class="crt-beam"/>
     </g>
-    <text x="142" y="344" text-anchor="middle" font-family="{FONT_MONO}" font-size="10" fill="{ink_dim}">[ IDENTITY: 码上全栈创享家 ]</text>
+    <text x="142" y="344" text-anchor="middle" font-family="{FONT_MONO}" font-size="10" fill="{ink_dim}">[ BIO-SCAN // WMUJ ]</text>
   </g>
 
-  <!-- Right: Glowing LED Pixel Header + Neofetch Specs + Live Prompt -->
+  <!-- Right: LED Pixel WMUJ + Prominent 码上全栈创享家 Brand Identity -->
   <g>
     {pixel_wmuj}
-    <text x="688" y="156" font-family="{FONT_MONO}" font-size="12" font-weight="700" fill="{ink}">// FULL-STACK</text>
-    <text x="688" y="176" font-family="{FONT_MONO}" font-size="12" font-weight="700" fill="{accent}">× AI ARCHITECT</text>
-    <text x="688" y="198" font-family="{FONT_MONO}" font-size="10.5" fill="{ink_dim}">10K+ REACH · CN</text>
+    <line x1="628" y1="124" x2="628" y2="210" stroke="{border}" stroke-width="1.2"/>
+    <text x="646" y="154" font-family="{FONT_SANS}" font-size="28" font-weight="800" fill="url(#brandGrad)" letter-spacing="1.2">码上全栈创享家</text>
+    <text x="646" y="180" font-family="{FONT_MONO}" font-size="11.5" font-weight="700" fill="{accent}" letter-spacing="0.8">FULL-STACK × AI ARCHITECT</text>
+    <text x="646" y="201" font-family="{FONT_SANS}" font-size="11.5" fill="{ink_mid}">全网 10,000+ 粉丝 · 独立全栈与 AI 创作者</text>
 
-    <!-- Terminal live command line -->
-    <text x="282" y="242" font-family="{FONT_MONO}" font-size="12.5" font-weight="700" fill="#34D399">$</text>
-    <text x="298" y="242" font-family="{FONT_MONO}" font-size="12.5" fill="{ink}">building AI agents, Rust desktop tools &amp; 130K WebGL worlds</text>
-    <rect x="742" y="230" width="8" height="15" rx="1" fill="{accent}" class="cursor"/>
+    <!-- Live terminal status prompt -->
+    <text x="282" y="242" font-family="{FONT_MONO}" font-size="12.2" font-weight="700" fill="#34D399">$</text>
+    <text x="298" y="242" font-family="{FONT_MONO}" font-size="12.2" fill="{ink}">building AI agents, Rust desktop tools &amp; 130K WebGL worlds</text>
+    <rect x="732" y="230" width="8" height="15" rx="1" fill="{accent}" class="cursor"/>
 
-    <!-- Neofetch Hardware/Engineer Specs -->
+    <!-- Neofetch Specs -->
     <line x1="282" y1="258" x2="862" y2="258" stroke="{border}" stroke-width="1"/>
 
-    <text x="282" y="280" font-family="{FONT_MONO}" font-size="11.5" font-weight="700" fill="{accent}">ROLE</text>
-    <text x="366" y="280" font-family="{FONT_MONO}" font-size="11.5" fill="{ink_mid}">Full-Stack Architect · Rust / Flutter / AI Agents / WebGL</text>
+    <text x="282" y="280" font-family="{FONT_MONO}" font-size="11.5" font-weight="700" fill="{accent}">BRAND</text>
+    <text x="366" y="280" font-family="{FONT_SANS}" font-size="11.8" fill="{ink}">码上全栈创享家（小红书 / 公众号）· 聚焦硬核实战与前沿 AI</text>
 
-    <text x="282" y="301" font-family="{FONT_MONO}" font-size="11.5" font-weight="700" fill="{accent}">SHIPPED</text>
-    <text x="366" y="301" font-family="{FONT_MONO}" font-size="11.5" fill="{ink}">{stats["total_repos"]} repos ({stats["original_public_repos"]} public) · {stats["total_stars"]}+ ★ · {stats["total_forks"]} forks · {stats["language_count"]}+ langs</text>
+    <text x="282" y="301" font-family="{FONT_MONO}" font-size="11.5" font-weight="700" fill="{accent}">IMPACT</text>
+    <text x="366" y="301" font-family="{FONT_MONO}" font-size="11.5" fill="{ink}">{contrib_fmt} commits/yr · {stats["total_repos"]} repos · {stats["total_stars"]}+ ★ · {stats["language_count"]}+ langs</text>
 
-    <text x="282" y="322" font-family="{FONT_MONO}" font-size="11.5" font-weight="700" fill="{accent}">RUNTIME</text>
-    <text x="366" y="322" font-family="{FONT_MONO}" font-size="11.5" fill="{ink_mid}">MCP Multi-Agent · Tauri v2 · RapidOCR · Flutter · Shaders</text>
+    <text x="282" y="322" font-family="{FONT_MONO}" font-size="11.5" font-weight="700" fill="{accent}">CORE</text>
+    <text x="366" y="322" font-family="{FONT_MONO}" font-size="11.5" fill="{ink_mid}">Rust / Tauri v2 · Flutter · Python CV · Multi-Agent MCP · WebGL</text>
 
     <text x="282" y="343" font-family="{FONT_MONO}" font-size="11.5" font-weight="700" fill="{accent}">STATUS</text>
-    <text x="366" y="343" font-family="{FONT_MONO}" font-size="11.5" fill="#34D399">● active — zero third-party card servers, 100% self-rendered</text>
+    <text x="366" y="343" font-family="{FONT_MONO}" font-size="11.5" fill="#34D399">● online — zero third-party card servers, 100% self-rendered</text>
   </g>
 
-  <!-- ==================== WINDOW 2: LS ~/PROJECTS ==================== -->
+  <!-- WINDOW 2: LS PROJECTS -->
 {window_chrome(374, 276, "ls -la ~/projects", "what i build & ship")}
   <g>
 {chr(10).join(proj_rows)}
   </g>
 
-  <!-- ==================== WINDOW 3: CAT STACK ==================== -->
-{window_chrome(666, 206, "cat ~/stack.matrix", "core engineering arsenal")}
+  <!-- WINDOW 3: CAT FULL-COLOR STACK MATRIX (3x5 = 15 Official Color Icons) -->
+{window_chrome(666, 268, "cat ~/stack.matrix", "15 technologies · full-spectrum")}
   <g>
 {stack_svg}
   </g>
 
-  <!-- ==================== WINDOW 4: GIT LOG SNAKE (LIVE ANIMATED!) ==================== -->
-{window_chrome(888, 252, "git log --graph --snake", f"{stats['total_contributions']}+ public commits · live snake")}
+  <!-- WINDOW 4: GIT LOG SNAKE (FULL 1,482 CONTRIBUTIONS GREEN WALL!) -->
+{window_chrome(950, 252, "git log --graph --snake", f"{contrib_fmt} contributions in the last year · live snake")}
   <g>
 {month_svg}
 {chr(10).join(graph_rects)}
 {chr(10).join(snake_segs_svg)}
-    <text x="38" y="1116" font-family="{FONT_MONO}" font-size="11" fill="{ink_dim}">$ snake --eat-commits   <tspan fill="{accent}" font-weight="700">{eaten_count} active nodes targeted</tspan>   ·   auto-synced daily (keepalive on)</text>
-    <text x="742" y="1116" font-family="{FONT_MONO}" font-size="10" fill="{ink_dim}">less</text>
-    <rect x="774" y="1107" width="10" height="10" rx="2" fill="{heat[0]}"/>
-    <rect x="787" y="1107" width="10" height="10" rx="2" fill="{heat[1]}"/>
-    <rect x="800" y="1107" width="10" height="10" rx="2" fill="{heat[2]}"/>
-    <rect x="813" y="1107" width="10" height="10" rx="2" fill="{heat[3]}"/>
-    <rect x="826" y="1107" width="10" height="10" rx="2" fill="{heat[4]}"/>
-    <text x="842" y="1116" font-family="{FONT_MONO}" font-size="10" fill="{ink_dim}">more</text>
+    <text x="38" y="1178" font-family="{FONT_MONO}" font-size="11" fill="{ink_dim}">$ snake --eat-commits   <tspan fill="#39D353" font-weight="700">{contrib_fmt} yearly commits</tspan> · <tspan fill="{accent}" font-weight="700">{eaten_count} blocks targeted</tspan> · keepalive on</text>
+    <text x="742" y="1178" font-family="{FONT_MONO}" font-size="10" fill="{ink_dim}">less</text>
+    <rect x="774" y="1169" width="10" height="10" rx="2" fill="{heat[0]}"/>
+    <rect x="787" y="1169" width="10" height="10" rx="2" fill="{heat[1]}"/>
+    <rect x="800" y="1169" width="10" height="10" rx="2" fill="{heat[2]}"/>
+    <rect x="813" y="1169" width="10" height="10" rx="2" fill="{heat[3]}"/>
+    <rect x="826" y="1169" width="10" height="10" rx="2" fill="{heat[4]}"/>
+    <text x="842" y="1178" font-family="{FONT_MONO}" font-size="10" fill="{ink_dim}">more</text>
   </g>
 
-  <!-- ==================== WINDOW 5: INTERACTIVE /VAR/LOG/WALL ==================== -->
-{window_chrome(1156, 178, "cat /var/log/wall", "interactive guestbook (click below)")}
+  <!-- WINDOW 5: INTERACTIVE WALL -->
+{window_chrome(1218, 182, "cat /var/log/wall", "interactive guestbook (click below)")}
   <g>
-    <text x="38" y="1210" font-family="{FONT_MONO}" font-size="11.2" fill="{accent}">$ tail -n 3 /var/log/wall   <tspan fill="{ink_dim}"># theme switched by @{esc(state.get('themed_by', USERNAME))}</tspan></text>
+    <text x="38" y="1272" font-family="{FONT_MONO}" font-size="11.2" fill="{accent}">$ tail -n 3 /var/log/wall   <tspan fill="{ink_dim}"># theme switched by @{esc(state.get('themed_by', USERNAME))}</tspan></text>
 {chr(10).join(wall_svg)}
-    <text x="38" y="1314" font-family="{FONT_MONO}" font-size="10.5" fill="{ink_dim}">&gt; click the terminal commands below this SVG to sign the wall or switch accent color live</text>
+    <text x="38" y="1378" font-family="{FONT_MONO}" font-size="10.5" fill="{ink_dim}">&gt; click the terminal commands below this SVG to sign the wall or switch accent color live</text>
   </g>
 </svg>
 '''
@@ -734,14 +748,14 @@ def main() -> None:
     stats = fetch_github_stats(USERNAME, GITHUB_TOKEN)
     state = load_state()
 
-    import xml.etree.ElementTree as ET
     for fname, mode in (("profile-dark.svg", "dark"), ("profile-light.svg", "light")):
         svg_out = render_profile_svg(stats, state, mode)
-        ET.fromstring(svg_out)  # Strict XML validation guard
+        ET.fromstring(svg_out)  # Strict XML guard
         (ASSETS_DIR / fname).write_text(svg_out, encoding="utf-8")
+
     print(
         f"[ok] Rendered profile-dark.svg & profile-light.svg "
-        f"({stats['total_stars']}★, {stats['total_repos']} repos, theme={state.get('theme')})"
+        f"({stats['total_contributions']:,} commits, {stats['total_stars']}★, {stats['total_repos']} repos)"
     )
 
 
