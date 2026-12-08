@@ -1,0 +1,22 @@
+name: Keepalive Workflows
+
+on:
+  schedule:
+    - cron: "0 2 1,15 * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: gautamkrishnar/keepalive-workflow@v2
+        with:
+          gh_token: ${{ secrets.GITHUB_TOKEN }}
+          committer_username: "wmuj-keepalive-bot"
+          committer_email: "41898282+github-actions[bot]@users.noreply.github.com"
+          commit_message: "chore: keep scheduled terminal workflow active"
+          time_elapsed: 45

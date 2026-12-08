@@ -1,0 +1,65 @@
+name: Interactive Terminal Wall
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  wall:
+    if: startsWith(github.event.issue.title, 'term:')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Handle visitor wall or theme command
+        id: wall
+        env:
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
+        run: python scripts/handle_wall.py
+
+      - name: Re-render terminal SVGs
+        env:
+          GITHUB_USERNAME: ${{ github.repository_owner }}
+          METRICS_TOKEN: ${{ secrets.METRICS_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python scripts/build_terminal_profile.py
+
+      - name: Commit and push live state
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/terminal_state.json assets/
+          if ! git diff --cached --quiet; then
+            git commit -m "feat(wall): updated by @${{ github.event.issue.user.login }} [skip ci]"
+            git push
+          fi
+
+      - name: Reply and close issue
+        if: steps.wall.outputs.reply != ''
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: process.env.REPLY_MSG
+            });
+            await github.rest.issues.update({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              state: 'closed'
+            });
+        env:
+          REPLY_MSG: ${{ steps.wall.outputs.reply }}
