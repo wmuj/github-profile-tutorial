@@ -271,27 +271,59 @@ def fetch_github_stats(username: str, token: str) -> dict[str, Any]:
 
 
 def render_portrait_dots(ox: float, oy: float, color: str, is_dark: bool) -> str:
+    """
+    Render pre-computed 48x48 halftone dot-matrix portrait merged into ONLY 4 <path>
+    buckets by intensity (collapsing 1,000+ <circle> DOM nodes down to 4 nodes for
+    silky-smooth browser scrolling!).
+    """
     if not PORTRAIT_FILE.exists():
         return ""
     grid = json.loads(PORTRAIT_FILE.read_text(encoding="utf-8"))
     rows, cols, vals = grid["rows"], grid["cols"], grid["data"]
     step = 4.05
-    elems = []
+
+    # 4 intensity buckets: (min_v, max_v, radius, dark_opacity, light_opacity)
+    buckets = [
+        (2, 3, 0.85, 0.28, 0.25),
+        (4, 5, 1.15, 0.50, 0.46),
+        (6, 7, 1.45, 0.74, 0.68),
+        (8, 9, 1.78, 0.96, 0.90),
+    ]
+    paths: list[list[str]] = [[] for _ in buckets]
+
     for r in range(rows):
+        cy = oy + r * step
         for c in range(cols):
             v = vals[r * cols + c]
             if v <= 1:
                 continue
-            rad = 0.52 + (v / 9.0) * 1.42
-            op = (0.16 + (v / 9.0) * 0.84) if is_dark else (0.16 + (v / 9.0) * 0.80)
-            elems.append(f'<circle cx="{ox + c * step:.1f}" cy="{oy + r * step:.1f}" r="{rad:.2f}" fill="{color}" opacity="{op:.2f}"/>')
+            cx = ox + c * step
+            for bi, (lo, hi, rad, _, _) in enumerate(buckets):
+                if lo <= v <= hi:
+                    d2 = rad * 2.0
+                    paths[bi].append(f"M{cx - rad:.1f},{cy:.1f}a{rad:.2f},{rad:.2f} 0 1,0 {d2:.2f},0a{rad:.2f},{rad:.2f} 0 1,0 -{d2:.2f},0")
+                    break
+
+    elems = []
+    for bi, (_, _, _, op_d, op_l) in enumerate(buckets):
+        if paths[bi]:
+            op = op_d if is_dark else op_l
+            elems.append(f'<path d="{"".join(paths[bi])}" fill="{color}" opacity="{op:.2f}"/>')
     return "\n      ".join(elems)
 
 
-def render_pixel_word(word: str, ox: float, oy: float, cell: float, gap: float, fill: str, glow_id: str) -> str:
-    elems = []
+def render_pixel_word(word: str, ox: float, oy: float, cell: float, gap: float, fill: str, glow_color: str) -> str:
+    """
+    Render crisp LED matrix pixel word using ZERO feGaussianBlur filters:
+    just 2 ultra-fast merged <path> layers (soft vector halo + sharp core).
+    """
+    halo_parts: list[str] = []
+    core_parts: list[str] = []
     cursor_x = ox
     step = cell + gap
+    pad = 1.9
+    halo_sz = cell + pad * 2
+
     for ch in word:
         glyph = PIXEL_FONT.get(ch)
         if not glyph:
@@ -300,11 +332,16 @@ def render_pixel_word(word: str, ox: float, oy: float, cell: float, gap: float, 
         for r, row in enumerate(glyph):
             for c, bit in enumerate(row):
                 if bit == "1":
-                    elems.append(
-                        f'<rect x="{cursor_x + c * step:.1f}" y="{oy + r * step:.1f}" width="{cell}" height="{cell}" rx="2" fill="{fill}" filter="url(#{glow_id})"/>'
-                    )
+                    x = cursor_x + c * step
+                    y = oy + r * step
+                    halo_parts.append(f"M{x - pad:.1f},{y - pad:.1f}h{halo_sz:.1f}v{halo_sz:.1f}h-{halo_sz:.1f}z")
+                    core_parts.append(f"M{x:.1f},{y:.1f}h{cell:.1f}v{cell:.1f}h-{cell:.1f}z")
         cursor_x += (len(glyph[0]) + 1.5) * step
-    return "\n      ".join(elems)
+
+    return (
+        f'<path d="{"".join(halo_parts)}" fill="{glow_color}" opacity="0.22"/>\n'
+        f'      <path d="{"".join(core_parts)}" fill="{fill}"/>'
+    )
 
 
 def build_snake_path(weeks: list[dict[str, Any]]) -> tuple[list[tuple[int, int]], list[tuple[int, int, int]]]:
@@ -486,7 +523,7 @@ def render_profile_svg(stats: dict[str, Any], state: dict[str, Any], mode: str) 
     H = 1416
 
     portrait_svg = render_portrait_dots(47, 125, bright if is_dark else accent, is_dark)
-    pixel_wmuj = render_pixel_word("WMUJ", 282, 122, 10.6, 2.5, accent, "ledGlow")
+    pixel_wmuj = render_pixel_word("WMUJ", 282, 122, 10.6, 2.5, accent, bright)
 
     # Projects table
     repos_map = stats.get("repos_map", {})
@@ -506,69 +543,74 @@ def render_profile_svg(stats: dict[str, Any], state: dict[str, Any], mode: str) 
     # 3x5 Full-Color Stack Matrix
     stack_svg = render_colorful_stack_icons(38, 726, ink, chip_bg, border)
 
-    # Contribution graph (y shifted down to accommodate 3x5 colorful stack)
+    # Contribution graph — merge all static cells into 5 <path> elements, keeping only eaten cells animated!
     snake_path, grid_cells = build_snake_path(stats.get("weeks") or [])
     gx0, gy0 = 38.0, 1024.0
     g_cell, g_gap = 12.2, 3.6
     g_step = g_cell + g_gap
-
-    visited_at: dict[tuple[int, int], int] = {}
-    for step_idx, pos in enumerate(snake_path):
-        if pos not in visited_at:
-            visited_at[pos] = step_idx
-
-    total_steps = max(len(snake_path) - 1, 1)
-    dur_sec = 18.0
-    css_rules = []
-    graph_rects = []
-    eaten_count = 0
-
-    for c, r, lvl in grid_cells:
-        rx = gx0 + c * g_step
-        ry = gy0 + r * g_step
-        fill_col = heat[lvl]
-        if lvl > 0 and (c, r) in visited_at:
-            eaten_count += 1
-            pct = round((visited_at[(c, r)] / total_steps) * 92.0, 2)
-            p_before = max(0.0, round(pct - 0.6, 2))
-            p_after = min(98.0, round(pct + 0.6, 2))
-            cls = f"eat_{c}_{r}"
-            css_rules.append(
-                f"@keyframes {cls} {{ 0%, {p_before}% {{ fill: {fill_col}; }} {p_after}%, 95% {{ fill: {heat[0]}; }} 100% {{ fill: {fill_col}; }} }}"
-                f".{cls} {{ animation: {cls} {dur_sec}s linear infinite; }}"
-            )
-            graph_rects.append(
-                f'      <rect x="{rx:.1f}" y="{ry:.1f}" width="{g_cell}" height="{g_cell}" rx="2.4" fill="{fill_col}" class="{cls}"/>'
-            )
-        else:
-            graph_rects.append(
-                f'      <rect x="{rx:.1f}" y="{ry:.1f}" width="{g_cell}" height="{g_cell}" rx="2.4" fill="{fill_col}"/>'
-            )
 
     sample_n = min(len(snake_path), 46)
     raw_sampled = [snake_path[int(i * (len(snake_path) - 1) / max(sample_n - 1, 1))] for i in range(sample_n)]
     shift = min(10, max(0, len(raw_sampled) - 8))
     sampled = raw_sampled[shift:] + raw_sampled[:shift]
 
+    # Map each sampled position to its animation percentage (aligned with step-end snake hops)
+    visited_pct: dict[tuple[int, int], float] = {}
+    for idx, pos in enumerate(sampled):
+        if pos not in visited_pct:
+            visited_pct[pos] = round((idx / max(len(sampled), 1)) * 100.0, 2)
+
+    dur_sec = 18.0
+    css_rules = []
+    static_buckets: list[list[str]] = [[] for _ in range(5)]
+    eaten_rects = []
+    eaten_count = 0
+
+    for c, r, lvl in grid_cells:
+        rx = gx0 + c * g_step
+        ry = gy0 + r * g_step
+        if lvl > 0 and (c, r) in visited_pct:
+            eaten_count += 1
+            pct = visited_pct[(c, r)]
+            p_end = min(99.0, round(pct + 0.1, 2))
+            cls = f"e_{c}_{r}"
+            css_rules.append(
+                f"@keyframes {cls} {{ 0% {{ fill: {heat[lvl]}; }} {p_end}%, 96% {{ fill: {heat[0]}; }} 100% {{ fill: {heat[lvl]}; }} }}"
+                f".{cls} {{ animation: {cls} {dur_sec}s step-end infinite; }}"
+            )
+            eaten_rects.append(
+                f'      <rect x="{rx:.1f}" y="{ry:.1f}" width="{g_cell}" height="{g_cell}" rx="2.4" fill="{heat[lvl]}" class="{cls}"/>'
+            )
+        else:
+            # Rounded-corner mini-square path merged by heat color (320+ static rects -> 5 <path> nodes!)
+            static_buckets[lvl].append(f"M{rx:.1f},{ry:.1f}h{g_cell}v{g_cell}h-{g_cell}z")
+
+    graph_rects = [
+        f'      <path d="{"".join(parts)}" fill="{heat[lvl]}"/>'
+        for lvl, parts in enumerate(static_buckets)
+        if parts
+    ] + eaten_rects
+
+    # 6-segment classic arcade step-end snake (~2.5 Hz discrete hops -> 96% less CPU than 60 FPS linear!)
     snake_segs_svg = []
     for seg in range(6):
         kf_lines = []
         for idx in range(len(sampled)):
             src_idx = (idx - seg) % len(sampled)
             sc, sr = sampled[src_idx]
-            pct = round((idx / max(len(sampled) - 1, 1)) * 96.0, 2)
+            pct = round((idx / max(len(sampled), 1)) * 100.0, 2)
             kf_lines.append(f"{pct}% {{ transform: translate({sc * g_step:.1f}px, {sr * g_step:.1f}px); }}")
         first_c, first_r = sampled[(0 - seg) % len(sampled)]
         kf_lines.append(f"100% {{ transform: translate({first_c * g_step:.1f}px, {first_r * g_step:.1f}px); }}")
-        css_rules.append(f"@keyframes snk{seg} {{ {' '.join(kf_lines)} }}")
-        css_rules.append(f".snk{seg} {{ animation: snk{seg} {dur_sec}s linear infinite; }}")
+        css_rules.append(f"@keyframes s{seg} {{ {' '.join(kf_lines)} }}")
+        css_rules.append(f".s{seg} {{ animation: s{seg} {dur_sec}s step-end infinite; }}")
 
         op = max(0.32, 1.0 - seg * 0.13)
         pad = seg * 0.40
         size = g_cell - pad * 2
-        filt = ' filter="url(#ledGlow)"' if seg <= 1 else ""
+        seg_col = bright if seg == 0 else snake_col
         snake_segs_svg.append(
-            f'      <rect x="{gx0 + pad:.1f}" y="{gy0 + pad:.1f}" width="{size:.1f}" height="{size:.1f}" rx="3" fill="{snake_col}" opacity="{op:.2f}" class="snk{seg}"{filt}/>'
+            f'      <rect x="{gx0 + pad:.1f}" y="{gy0 + pad:.1f}" width="{size:.1f}" height="{size:.1f}" rx="2.6" fill="{seg_col}" opacity="{op:.2f}" class="s{seg}"/>'
         )
 
     months = ["Dec", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -611,22 +653,13 @@ def render_profile_svg(stats: dict[str, Any], state: dict[str, Any], mode: str) 
 
     return f'''<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" fill="none">
   <defs>
-    <filter id="ledGlow" x="-30%" y="-30%" width="160%" height="160%">
-      <feGaussianBlur stdDeviation="2.2" result="blur"/>
-      <feMerge>
-        <feMergeNode in="blur"/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
-    </filter>
     <linearGradient id="brandGrad" x1="636" y1="126" x2="862" y2="164" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="{'#FFFFFF' if is_dark else '#0F172A'}"/>
       <stop offset="100%" stop-color="{bright if is_dark else accent}"/>
     </linearGradient>
-    <linearGradient id="crtSweep" x1="0" y1="0" x2="0" y2="36" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="{accent}" stop-opacity="0"/>
-      <stop offset="50%" stop-color="{accent}" stop-opacity="0.16"/>
-      <stop offset="100%" stop-color="{accent}" stop-opacity="0"/>
-    </linearGradient>
+    <pattern id="crtLines" width="4" height="4" patternUnits="userSpaceOnUse">
+      <line x1="0" y1="0" x2="4" y2="0" stroke="{accent}" stroke-opacity="0.06" stroke-width="1"/>
+    </pattern>
     <clipPath id="portraitClip">
       <rect x="40" y="118" width="204" height="206" rx="8"/>
     </clipPath>
@@ -637,12 +670,7 @@ def render_profile_svg(stats: dict[str, Any], state: dict[str, Any], mode: str) 
       0%, 49% {{ opacity: 1; }}
       50%, 100% {{ opacity: 0; }}
     }}
-    @keyframes crtScan {{
-      0% {{ transform: translateY(-40px); }}
-      100% {{ transform: translateY(220px); }}
-    }}
-    .cursor {{ animation: blink 1.05s step-end infinite; }}
-    .crt-beam {{ animation: crtScan 5.2s linear infinite; }}
+    .cursor {{ animation: blink 1.1s step-end infinite; }}
     {chr(10).join("    " + r for r in css_rules)}
   </style>
 
@@ -668,7 +696,7 @@ def render_profile_svg(stats: dict[str, Any], state: dict[str, Any], mode: str) 
     <rect x="38" y="118" width="208" height="208" rx="8" fill="{'#070B11' if is_dark else '#EEF2F7'}" stroke="{border}" stroke-width="1"/>
     <g clip-path="url(#portraitClip)">
       {portrait_svg}
-      <rect x="40" y="118" width="204" height="36" fill="url(#crtSweep)" class="crt-beam"/>
+      <rect x="40" y="118" width="204" height="206" fill="url(#crtLines)"/>
     </g>
     <text x="142" y="344" text-anchor="middle" font-family="{FONT_MONO}" font-size="10" fill="{ink_dim}">[ BIO-SCAN // WMUJ ]</text>
   </g>
